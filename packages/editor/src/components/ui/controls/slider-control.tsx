@@ -1,0 +1,345 @@
+'use client'
+
+import { formatNumber, parseLocalizedNumber, useLocale } from '@aedifex/core'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { lingoUnitSpec, measurementHint, parseMeasurement } from '../../../lib/measurement-parser'
+import { isTypingTarget } from '../../../lib/typing-target'
+import { useLinearDisplay } from '../../../lib/use-linear-display'
+import { cn } from '../../../lib/utils'
+import { useNumberGesture } from './use-number-gesture'
+
+interface SliderControlProps {
+  label: React.ReactNode
+  value: number
+  onChange: (value: number) => void
+  onCommit?: (value: number) => void
+  onCancel?: () => void
+  previewWhileTyping?: boolean
+  min?: number
+  max?: number
+  precision?: number
+  step?: number
+  className?: string
+  unit?: string
+  restoreOnCommit?: boolean
+  mixed?: boolean
+}
+
+export function parseSliderBareValue(text: string, locale: string): number | null {
+  return parseLocalizedNumber(text, locale)
+}
+
+function stepPrecision(s: number): number {
+  if (s <= 0) return 0
+  return Math.max(0, Math.ceil(-Math.log10(s)))
+}
+
+function getStepMultiplier(modifiers: {
+  shiftKey?: boolean
+  metaKey?: boolean
+  ctrlKey?: boolean
+  altKey?: boolean
+}): number {
+  if (modifiers.shiftKey) return 10
+  if (modifiers.metaKey || modifiers.ctrlKey || modifiers.altKey) return 0.1
+  return 1
+}
+
+function getAdjustedStep(
+  baseStep: number,
+  modifiers: {
+    shiftKey?: boolean
+    metaKey?: boolean
+    ctrlKey?: boolean
+    altKey?: boolean
+  },
+): number {
+  return baseStep * getStepMultiplier(modifiers)
+}
+
+export function SliderControl({
+  label,
+  value,
+  onChange,
+  onCommit,
+  onCancel,
+  previewWhileTyping = false,
+  min = Number.NEGATIVE_INFINITY,
+  max = Number.POSITIVE_INFINITY,
+  precision: storedPrecision = 0,
+  step: storedStep = 1,
+  className,
+  unit = '',
+  restoreOnCommit = true,
+  mixed = false,
+}: SliderControlProps) {
+  const locale = useLocale()
+  // Values and bounds stay in meters; gestures and input use the displayed unit.
+  const { isImperial, displayUnit, parseUnit, precision, step, toDisplay, toStored } =
+    useLinearDisplay(unit, storedPrecision, storedStep)
+  const formatDisplay = useCallback(
+    (displayValue: number) =>
+      formatNumber(displayValue, {
+        locale,
+        min: precision,
+        max: precision,
+      }),
+    [locale, precision],
+  )
+
+  const {
+    isEditing,
+    isDragging,
+    shown,
+    valueRef,
+    begin,
+    cancel,
+    commit,
+    nudge,
+    update,
+    pointerHandlers,
+    ownsPointer,
+  } = useNumberGesture({ value, onChange, onCommit, onCancel, mixed, restoreOnCommit })
+  const [isHovered, setIsHovered] = useState(false)
+  const [inputValue, setInputValue] = useState(() => formatDisplay(toDisplay(value)))
+  const dragRef = useRef({ anchorX: 0, anchorValue: 0, stepMultiplier: 1 })
+  const labelRef = useRef<HTMLDivElement>(null)
+
+  const clamp = useCallback((val: number) => Math.min(Math.max(val, min), max), [min, max])
+  // Apply a signed display-unit delta to a stored value, rounding in the
+  // display unit and clamping in the stored unit.
+  const applyDisplayDelta = useCallback(
+    (storedValue: number, displayDelta: number, displayStep: number) =>
+      clamp(
+        toStored(
+          Number.parseFloat(
+            (toDisplay(storedValue) + displayDelta).toFixed(stepPrecision(displayStep)),
+          ),
+        ),
+      ),
+    [clamp, toDisplay, toStored],
+  )
+
+  useEffect(() => {
+    if (!isEditing) {
+      setInputValue(formatDisplay(toDisplay(value)))
+    }
+  }, [value, isEditing, toDisplay, formatDisplay])
+
+  // Wheel support on the label
+  useEffect(() => {
+    const el = labelRef.current
+    if (!el) return
+    const handleWheel = (e: WheelEvent) => {
+      if (isEditing || isDragging || e.deltaY === 0) return
+      e.preventDefault()
+      const direction = e.deltaY < 0 ? 1 : -1
+      const s = getAdjustedStep(step, e)
+      const final = applyDisplayDelta(valueRef.current, direction * s, s)
+      nudge(final)
+    }
+    el.addEventListener('wheel', handleWheel, { passive: false })
+    return () => el.removeEventListener('wheel', handleWheel)
+  }, [isEditing, isDragging, step, applyDisplayDelta, nudge, valueRef])
+
+  // Arrow key support while hovered
+  useEffect(() => {
+    if (!isHovered || isEditing || isDragging) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isTypingTarget(e.target)) return
+      let direction = 0
+      if (e.key === 'ArrowUp' || e.key === 'ArrowRight') direction = 1
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') direction = -1
+      if (direction !== 0) {
+        e.preventDefault()
+        const s = getAdjustedStep(step, e)
+        const final = applyDisplayDelta(valueRef.current, direction * s, s)
+        nudge(final)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isHovered, isEditing, isDragging, step, applyDisplayDelta, nudge, valueRef])
+
+  const handleLabelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!begin(e)) return
+    dragRef.current = {
+      anchorX: e.clientX,
+      anchorValue: valueRef.current,
+      stepMultiplier: getStepMultiplier(e),
+    }
+  }
+
+  const handleLabelPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!ownsPointer(e)) return
+    const multiplier = getStepMultiplier(e)
+    // If modifier keys changed mid-drag, re-anchor from the current pointer
+    // position and value — otherwise the accumulated dx would be applied
+    // with a new step size and jump the value (e.g. pressing Cmd while
+    // already far from the starting point would snap back toward it).
+    if (multiplier !== dragRef.current.stepMultiplier) {
+      dragRef.current.anchorX = e.clientX
+      dragRef.current.anchorValue = valueRef.current
+      dragRef.current.stepMultiplier = multiplier
+      return
+    }
+    const { anchorX, anchorValue } = dragRef.current
+    const dx = e.clientX - anchorX
+    const s = step * multiplier
+    // 4 px per step at default sensitivity
+    const newValue = applyDisplayDelta(anchorValue, (dx / 4) * s, s)
+    if (newValue !== valueRef.current) update(newValue)
+  }
+
+  const handleValueClick = () => {
+    if (begin()) setInputValue(formatDisplay(toDisplay(value)))
+  }
+
+  const parseInputValue = useCallback(
+    (text: string) => {
+      const spec = lingoUnitSpec(unit)
+      const parsed = spec
+        ? parseMeasurement(text, spec, {
+            bareUnit: parseUnit ?? spec.unitId,
+            locale,
+            system: isImperial ? 'us' : 'metric',
+          })
+        : null
+      const bare = parseSliderBareValue(text, locale)
+      const stored = parsed ?? (bare === null ? null : toStored(bare))
+      return stored === null
+        ? null
+        : clamp(toStored(Number.parseFloat(toDisplay(stored).toFixed(precision))))
+    },
+    [unit, parseUnit, locale, isImperial, toStored, clamp, toDisplay, precision],
+  )
+
+  const submitValue = useCallback(() => {
+    commit(parseInputValue(inputValue))
+  }, [inputValue, parseInputValue, commit])
+
+  const spec = lingoUnitSpec(unit)
+  const hint =
+    isEditing && spec
+      ? measurementHint(inputValue, spec, {
+          bareUnit: parseUnit ?? spec.unitId,
+          system: isImperial ? 'us' : 'metric',
+          locale,
+          displayUnit: parseUnit ?? spec.unitId,
+          precision,
+          clamp,
+        })
+      : null
+
+  const handleInputKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter') {
+        submitValue()
+      } else if (e.key === 'Escape') {
+        e.stopPropagation()
+        cancel()
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        const direction = e.key === 'ArrowUp' ? 1 : -1
+        const adjustedStep = getAdjustedStep(step, e)
+        const newV = applyDisplayDelta(valueRef.current, direction * adjustedStep, adjustedStep)
+        update(newV)
+        setInputValue(formatDisplay(toDisplay(newV)))
+      }
+    },
+    [submitValue, cancel, valueRef, step, applyDisplayDelta, update, toDisplay, formatDisplay],
+  )
+
+  const displayValue = toDisplay(shown)
+
+  return (
+    <div
+      className={cn(
+        'group flex h-7 w-full select-none items-center rounded-lg px-2 transition-colors',
+        isDragging ? 'bg-black/4 dark:bg-white/5' : 'hover:bg-black/4 dark:hover:bg-white/5',
+        className,
+      )}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+    >
+      {/* Label — drag handle */}
+      <div
+        className={cn(
+          'flex shrink-0 touch-none cursor-ew-resize items-center gap-1.5 text-xs transition-colors',
+          isDragging ? 'text-foreground' : 'text-muted-foreground hover:text-foreground/80',
+        )}
+        onPointerDown={handleLabelPointerDown}
+        onPointerMove={handleLabelPointerMove}
+        {...pointerHandlers}
+        ref={labelRef}
+      >
+        {/* Grip dots — 2×3 grid */}
+        <div
+          className={cn(
+            'grid grid-cols-2 gap-[2.5px] transition-opacity',
+            isDragging ? 'opacity-70' : 'opacity-25 group-hover:opacity-50',
+          )}
+        >
+          {[...Array(6)].map((_, i) => (
+            <div className="h-[2px] w-[2px] rounded-full bg-current" key={i} />
+          ))}
+        </div>
+        <span className="font-medium">{label}</span>
+      </div>
+
+      <div className="flex-1" />
+
+      {/* Value — click to edit */}
+      <div className="flex items-center text-xs">
+        {isEditing ? (
+          <>
+            {hint && (
+              <span className="mr-1 shrink-0 whitespace-nowrap text-[10px] text-muted-foreground/50 tabular-nums">
+                {hint}
+              </span>
+            )}
+            <input
+              autoFocus
+              className="w-14 bg-transparent p-0 text-right font-mono text-foreground outline-none selection:bg-primary/30"
+              onBlur={submitValue}
+              onChange={(e) => {
+                setInputValue(e.target.value)
+                update(parseInputValue(e.target.value), previewWhileTyping)
+              }}
+              onKeyDown={handleInputKeyDown}
+              type="text"
+              value={inputValue}
+            />
+            {displayUnit && (
+              <span
+                className={cn(
+                  'ml-[1px] transition-opacity duration-150',
+                  hint ? 'opacity-0' : 'text-muted-foreground/40',
+                )}
+              >
+                {displayUnit}
+              </span>
+            )}
+          </>
+        ) : mixed && !isDragging ? (
+          <div
+            className="flex cursor-text items-center text-muted-foreground transition-colors hover:text-foreground"
+            onClick={handleValueClick}
+          >
+            <span className="font-mono tracking-tight">Mixed</span>
+          </div>
+        ) : (
+          <div
+            className="flex cursor-text items-center text-foreground/60 transition-colors hover:text-foreground"
+            onClick={handleValueClick}
+          >
+            <span className="font-mono tabular-nums tracking-tight" suppressHydrationWarning>
+              {formatDisplay(displayValue)}
+            </span>
+            {displayUnit && <span className="ml-[1px] text-muted-foreground">{displayUnit}</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
