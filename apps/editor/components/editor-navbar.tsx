@@ -1,11 +1,18 @@
 'use client'
 
 import { useScene } from '@aedifex/core'
-import { useEditor, useSidebarStore } from '@aedifex/editor'
-import { useViewer } from '@aedifex/viewer'
-import { Bot, Eye, Layers, Leaf, Pencil, Share2, Sparkles, Zap } from 'lucide-react'
+import {
+  getHistoryCommandState,
+  runRedo,
+  runUndo,
+  subscribeHistoryCommandState,
+  useEditor,
+  useSidebarStore,
+} from '@aedifex/editor'
+import { Bot, Eye, Leaf, Pencil, Redo2, Scan, Share2, Sparkles, Undo2, Zap } from 'lucide-react'
 import Link from 'next/link'
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { resetEcoView } from '@/lib/eco-camera'
 import { analyzeEcoScene, type EcoGrade } from '@/lib/eco-studio'
 import { cn } from '@/lib/utils'
 import { AedifexMark } from './app-shell'
@@ -42,8 +49,11 @@ export function EditorNavbar({
   const cancelledRef = useRef(false)
 
   const nodes = useScene((s) => s.nodes)
-  const levelMode = useViewer((s) => s.levelMode)
-  const setLevelMode = useViewer((s) => s.setLevelMode)
+  const canUndo = useSyncExternalStore(subscribeHistoryCommandState, () => getHistoryCommandState().canUndo, () => false)
+  const canRedo = useSyncExternalStore(subscribeHistoryCommandState, () => getHistoryCommandState().canRedo, () => false)
+  const readOnly = useScene((s) => s.readOnly)
+  const walking = useEditor((s) => s.isFirstPersonMode)
+  const viewMode = useEditor((s) => s.viewMode)
   const ecoMetrics = useMemo(() => analyzeEcoScene(nodes), [nodes])
 
   useEffect(() => {
@@ -128,6 +138,30 @@ export function EditorNavbar({
         </div>
       </div>
 
+      {!walking && (
+        <div className="flex shrink-0 items-center gap-0.5 border-zinc-200 border-l pl-2">
+          <button
+            aria-label="撤销"
+            className="rounded-lg p-2 hover:bg-zinc-100 disabled:text-zinc-300 disabled:hover:bg-transparent"
+            disabled={readOnly || !canUndo}
+            onClick={runUndo}
+            title="撤销 (Ctrl+Z)"
+            type="button"
+          >
+            <Undo2 size={16} />
+          </button>
+          <button
+            aria-label="重做"
+            className="rounded-lg p-2 hover:bg-zinc-100 disabled:text-zinc-300 disabled:hover:bg-transparent"
+            disabled={readOnly || !canRedo}
+            onClick={runRedo}
+            title="重做 (Ctrl+Shift+Z)"
+            type="button"
+          >
+            <Redo2 size={16} />
+          </button>
+        </div>
+      )}
       <div className="flex-1" />
 
       {/* Center-Right: Clean Zen Controls */}
@@ -167,8 +201,8 @@ export function EditorNavbar({
           onClick={onTogglePerfMode}
           title={
             perfMode === 'fast'
-              ? '当前：极速流畅模式（关闭厚重阴影与全屏后处理，笔记本不卡顿）。点击切至高画质。'
-              : '当前：高画质光影模式（开启实时阴影与后处理）。点击切回极速流畅模式。'
+              ? '开启实时阴影和后处理，切至高画质'
+              : '关闭实时阴影和后处理，切至流畅模式'
           }
           type="button"
         >
@@ -185,21 +219,18 @@ export function EditorNavbar({
           )}
         </button>
 
-        {/* Quick Exploded View Toggle */}
-        <button
-          className={cn(
-            'hidden items-center gap-1 rounded-lg border px-2.5 py-1 font-medium text-xs transition-colors lg:flex',
-            levelMode === 'exploded'
-              ? 'border-zinc-900 bg-zinc-900 text-white'
-              : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50',
-          )}
-          onClick={() => setLevelMode(levelMode === 'exploded' ? 'stacked' : 'exploded')}
-          title="切换 3D 楼层爆炸分层视图"
-          type="button"
-        >
-          <Layers className="h-3.5 w-3.5" />
-          <span>{levelMode === 'exploded' ? '还原堆叠' : '爆炸分层'}</span>
-        </button>
+        {!walking && viewMode !== '2d' && (
+          <button
+            className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1 font-medium text-xs hover:bg-zinc-100"
+            onClick={resetEcoView}
+            aria-label="视角复位"
+            title="将建筑重新居中"
+            type="button"
+          >
+            <Scan size={15} />
+            <span className="hidden lg:inline">视角复位</span>
+          </button>
+        )}
 
         {/* Quick Qwen AI Assistant Trigger */}
         <button

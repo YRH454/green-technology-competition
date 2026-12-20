@@ -2096,9 +2096,6 @@ export const FirstPersonOverlay = ({
   onExit: () => void
   commentsAvailable?: boolean
 }) => {
-  const hasPlacedSpawn = useScene((state) =>
-    Object.values(state.nodes).some((node) => node.type === 'spawn'),
-  )
   const floorLabel = useFirstPersonHud((state) => state.floorLabel)
   const zoneLabel = useFirstPersonHud((state) => state.zoneLabel)
   const interact = useFirstPersonHud((state) => state.interact)
@@ -2126,9 +2123,9 @@ export const FirstPersonOverlay = ({
       suspended={suspended}
       zoneLabel={zoneLabel}
     >
-      {!hasPlacedSpawn && (
-        <div className="corner-smooth rounded-full border border-border/40 bg-background/80 px-3 py-1 text-center text-muted-foreground text-xs shadow-elevation-3 backdrop-blur-xl">
-          Place a spawn point from the Build tab to control where walkthrough starts.
+      {!suspended && !commentOpen && (
+        <div className="corner-smooth whitespace-nowrap rounded-full border border-border/40 bg-background/80 px-3 py-1 text-center text-foreground text-xs shadow-elevation-3 backdrop-blur-xl">
+          WASD 移动 · 鼠标环视
         </div>
       )}
     </WalkthroughHud>

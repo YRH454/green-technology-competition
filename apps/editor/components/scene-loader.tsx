@@ -1,6 +1,6 @@
 'use client'
 
-import { type LevelNode, useScene } from '@aedifex/core'
+import { useScene } from '@aedifex/core'
 import {
   applySceneGraphToEditor,
   Editor,
@@ -10,13 +10,15 @@ import {
   type SidebarTab,
   type SnapshotCameraData,
   useEditor,
+  useSidebarStore,
 } from '@aedifex/editor'
 import { AIChatPanel, abortActiveLoop } from '@aedifex/editor/components/ai'
 import { AedifexWebXRButton } from '@aedifex/plugin-webxr/aedifex-editor'
 import { useViewer } from '@aedifex/viewer'
 import { Bot, Hammer, Layers, Leaf, Package, Palette, Settings } from 'lucide-react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { frameEcoScene, selectTopLevel } from '@/lib/eco-camera'
 import { countGraphNodes, isEmptyGraphOverwrite } from '@/lib/empty-graph-guard'
 import { useLocalArtifactStore } from '@/lib/local-artifact-store'
 import { saveSceneCapture } from '@/lib/save-scene-capture'
@@ -166,26 +168,39 @@ function SceneEditor({ initialScene, meta: initialMeta }: SceneLoaderProps) {
     }
   }, [perfMode])
 
+  const [loading, setLoading] = useState(true)
+  const siteId = useScene((state) => state.rootNodeIds[0])
+  const levelMode = useViewer((state) => state.levelMode)
+  const walking = useEditor((state) => state.isFirstPersonMode)
   useEffect(() => {
-    useEditor.getState().setActiveSidebarPanel('eco')
+    const editor = useEditor.getState()
+    editor.setActiveSidebarPanel('eco')
+    editor.setViewMode('3d')
     useViewer.getState().setLevelMode('stacked')
-    const selectTopLevel = () => {
-      const nodes = useScene.getState().nodes
-      const levels = Object.values(nodes)
-        .filter((n): n is LevelNode => n.type === 'level')
-        .sort((a, b) => (a.level ?? 0) - (b.level ?? 0))
-      const top = levels[levels.length - 1]
-      if (top) {
-        useViewer.getState().setSelection({ levelId: top.id })
-      }
-    }
-    const timerA = window.setTimeout(selectTopLevel, 450)
-    const timerB = window.setTimeout(selectTopLevel, 1500)
-    return () => {
-      window.clearTimeout(timerA)
-      window.clearTimeout(timerB)
-    }
   }, [])
+
+  useLayoutEffect(() => {
+    if (!siteId || siteId !== initialScene?.rootNodeIds[0]) return
+    const site = useScene.getState().nodes[siteId]
+    if (site?.type !== 'site' || !site.camera) return
+    // Site editing pins the viewer to the ground floor, hiding the roof on first visit.
+    useEditor.getState().setPhase('building')
+    selectTopLevel()
+  }, [siteId, initialScene])
+
+  useEffect(() => {
+    if (loading) return
+    const frame = requestAnimationFrame(frameEcoScene)
+    return () => cancelAnimationFrame(frame)
+  }, [loading, levelMode])
+
+  useEffect(() => {
+    if (!walking) return
+    const sidebar = useSidebarStore.getState()
+    const wasCollapsed = sidebar.isCollapsed
+    sidebar.setIsCollapsed(true)
+    return () => sidebar.setIsCollapsed(wasCollapsed)
+  }, [walking])
 
   const projectId = initialMeta.id
   useEffect(
@@ -386,6 +401,7 @@ function SceneEditor({ initialScene, meta: initialMeta }: SceneLoaderProps) {
           />
         }
         onLoad={handleLoad}
+        onLoaderChange={setLoading}
         onSave={handleSave}
         onThumbnailCapture={handleThumb}
         pointAsk={SESSION_COMMENT_OPTIONS}

@@ -6,6 +6,7 @@ import {
   RidgeVentNode,
   RoofNode,
   RoofSegmentNode,
+  runAsSingleSceneHistoryStep,
   type SiteNode,
   SkylightNode,
   SolarPanelNode,
@@ -577,17 +578,21 @@ function ensureRoofSegment(): RoofSegmentNode | null {
 /**
  * 1-Click Retrofit #1: Mount real 3D photovoltaic solar panel array on the roof slope.
  */
-export function applySolarArrayRetrofit(): RetrofitActionResult {
+function installSolarArray(): RetrofitActionResult {
   const segment = ensureRoofSegment()
   if (!segment) {
     return { ok: false, addedCount: 0, message: '当前场景没有建筑楼层，请先载入模板或绘制建筑。' }
   }
 
   const state = useScene.getState()
-  const existingOnSegment = Object.values(state.nodes).filter(
+  const existingOnSegment = Object.values(state.nodes).find(
     (n): n is SolarPanelNode =>
       n.type === 'solar-panel' && (n.roofSegmentId === segment.id || n.parentId === segment.id),
   )
+
+  if (existingOnSegment) {
+    return { ok: true, addedCount: 0, message: '主屋面已安装光伏阵列。' }
+  }
 
   const halfD = Math.max(2, segment.depth / 2)
   const pitchRad = ((segment.pitch ?? 28) * Math.PI) / 180
@@ -596,29 +601,10 @@ export function applySolarArrayRetrofit(): RetrofitActionResult {
   const cols = clamp(Math.floor((segment.width - 1.0) / 1.04), 3, 7)
   const rows = clamp(Math.floor((slopedRun - 0.5) / 1.68), 1, 2)
 
-  // Place first array on +Z sunny slope, second array on -Z slope or offset if already present
-  const hasFront = existingOnSegment.some((p) => (p.position[2] ?? 0) > 0.2)
-  const hasBack = existingOnSegment.some((p) => (p.position[2] ?? 0) < -0.2)
-
-  let targetX = 0
-  let targetZ = Math.max(0.9, halfD * 0.48)
-  let name = '南坡分布式光伏阵列'
-
-  if (hasFront && !hasBack && segment.roofType !== 'shed') {
-    targetZ = -Math.max(0.9, halfD * 0.48)
-    name = '北坡补光光伏阵列'
-  } else if (hasFront && hasBack) {
-    return {
-      ok: true,
-      addedCount: 0,
-      message: `当前屋顶已满配 ${existingOnSegment.length} 组光伏阵列，可在 3D 场景中点击光伏板微调行列数。`,
-    }
-  }
-
   const panel = SolarPanelNode.parse({
-    name,
+    name: '南坡分布式光伏阵列',
     roofSegmentId: segment.id,
-    position: [targetX, 0, targetZ],
+    position: [0, 0, Math.max(0.9, halfD * 0.48)],
     rotation: 0,
     rows,
     columns: cols,
@@ -642,14 +628,14 @@ export function applySolarArrayRetrofit(): RetrofitActionResult {
   return {
     ok: true,
     addedCount: 1,
-    message: `已在屋顶实景加装 ${rows}×${cols} 光伏阵列（约 ${kw} kWp），按 Ctrl+Z 可撤销。`,
+    message: `已安装 ${rows * cols} 块光伏组件，约 ${kw} kWp。`,
   }
 }
 
 /**
  * 1-Click Retrofit #2: Add dual rainwater gutters, ridge ventilation strip, and roof skylight.
  */
-export function applyPassiveRoofRetrofit(): RetrofitActionResult {
+function installPassiveRoof(): RetrofitActionResult {
   const segment = ensureRoofSegment()
   if (!segment) {
     return { ok: false, addedCount: 0, message: '当前场景没有建筑楼层，请先载入模板或绘制建筑。' }
@@ -722,12 +708,6 @@ export function applyPassiveRoofRetrofit(): RetrofitActionResult {
     added += 1
   }
 
-  state.dirtyNodes.add(segment.id as AnyNodeId)
-  const { topLevel } = findPrimarySiteAndLevels(state.nodes)
-  if (topLevel) {
-    useViewer.getState().setSelection({ levelId: topLevel.id })
-  }
-
   if (added === 0) {
     return {
       ok: true,
@@ -736,17 +716,16 @@ export function applyPassiveRoofRetrofit(): RetrofitActionResult {
     }
   }
 
-  return {
-    ok: true,
-    addedCount: added,
-    message: `已增设 ${added} 项屋顶被动节能构件（雨水天沟 / 通风脊 / 节能天窗）。`,
-  }
+  state.dirtyNodes.add(segment.id as AnyNodeId)
+  const { topLevel } = findPrimarySiteAndLevels(state.nodes)
+  if (topLevel) useViewer.getState().setSelection({ levelId: topLevel.id })
+  return { ok: true, addedCount: added, message: `已添加 ${added} 项屋面构件。` }
 }
 
 /**
  * 1-Click Retrofit #3: Plant procedural 3D trees around building perimeter (windbreak + shade).
  */
-export function applyEcoTreesRetrofit(): RetrofitActionResult {
+function plantTrees(): RetrofitActionResult {
   const state = useScene.getState()
   const { groundLevel } = findPrimarySiteAndLevels(state.nodes)
   if (!groundLevel) {
@@ -847,14 +826,14 @@ export function applyEcoTreesRetrofit(): RetrofitActionResult {
   return {
     ok: true,
     addedCount: added,
-    message: `已沿建筑周边种植 ${added} 株防风松柏、遮阴乔木与庭院灌木，自动避开建筑投影。`,
+    message: `已在建筑周边种植 ${added} 株树木。`,
   }
 }
 
 /**
  * 1-Click Retrofit #4: Add sponge courtyard lawn, perennial rain garden beds, and ecological hedge.
  */
-export function applyEcoGardenRetrofit(): RetrofitActionResult {
+function plantGarden(): RetrofitActionResult {
   const state = useScene.getState()
   const { site } = findPrimarySiteAndLevels(state.nodes)
   if (!site) {
@@ -972,31 +951,55 @@ export function applyEcoGardenRetrofit(): RetrofitActionResult {
   return {
     ok: true,
     addedCount: added,
-    message: `已构建 ${added} 组海绵庭院生态景观（开花草坪 / 雨水花境 / 边界绿篱）。`,
+    message: `已添加 ${added} 组庭院绿化构件。`,
   }
 }
 
-/**
- * 1-Click Full Zero-Carbon Retrofit: transforms a plain baseline building into an A+ eco-space.
- */
-export function applyFullZeroCarbonUpgrade(): RetrofitActionResult {
-  const results = [
-    applySolarArrayRetrofit(),
-    applyPassiveRoofRetrofit(),
-    applyEcoTreesRetrofit(),
-    applyEcoGardenRetrofit(),
-  ]
-  const totalAdded = results.reduce((acc, r) => acc + r.addedCount, 0)
-  if (totalAdded === 0) {
+const retrofitActions = {
+  solar: installSolarArray,
+  passive: installPassiveRoof,
+  trees: plantTrees,
+  garden: plantGarden,
+}
+
+export type RetrofitKind = keyof typeof retrofitActions
+
+export function retrofitTargets(nodes: Record<string, AnyNode>) {
+  const list = Object.values(nodes).filter((node) => node.visible !== false)
+  const roof = list.find((node) => node.type === 'roof-segment')
+  const needsVent = roof && roof.roofType !== 'flat' && roof.roofType !== 'shed'
+  const hasDrainage = list.some((node) => node.type === 'gutter')
+  const hasVent = list.some((node) => node.type === 'ridge-vent')
+  const trees = list.filter((node) => (node.type as string) === 'trees:tree')
+  const hasLawn = list.some((node) => (node.type as string) === 'trees:lawn')
+  return {
+    solar: list.find((node) => node.type === 'solar-panel'),
+    passive: hasDrainage && (!needsVent || hasVent)
+      ? list.find((node) => node.type === 'skylight')
+      : undefined,
+    trees: trees.length >= 5 ? trees[0] : undefined,
+    garden: hasLawn ? list.find((node) => (node.type as string) === 'trees:planting') : undefined,
+  }
+}
+
+export function applyRetrofit(kind: RetrofitKind | 'all'): RetrofitActionResult {
+  const { nodes, readOnly } = useScene.getState()
+  if (readOnly) return { ok: false, addedCount: 0, message: '当前方案只读。' }
+  const { site, groundLevel } = findPrimarySiteAndLevels(nodes)
+  if (kind === 'all' && (!site || !groundLevel)) {
+    return { ok: false, addedCount: 0, message: '请先创建场地和楼层，或打开示范样板。' }
+  }
+  return runAsSingleSceneHistoryStep(useScene, () => {
+    if (kind !== 'all') return retrofitActions[kind]()
+    const installed = retrofitTargets(nodes)
+    let addedCount = 0
+    for (const key of Object.keys(retrofitActions) as RetrofitKind[]) {
+      if (!installed[key]) addedCount += retrofitActions[key]().addedCount
+    }
     return {
       ok: true,
-      addedCount: 0,
-      message: '当前建筑已完成全套零碳绿色改造，绿构指标处于示范水平！',
+      addedCount,
+      message: addedCount ? `已添加 ${addedCount} 项构件，可一次撤销。` : '当前方案已配齐改造构件。',
     }
-  }
-  return {
-    ok: true,
-    addedCount: totalAdded,
-    message: `一键零碳改造完成：共生成 ${totalAdded} 项 3D 光伏、雨水集蓄、被动通风与生态景观构件！`,
-  }
+  })
 }

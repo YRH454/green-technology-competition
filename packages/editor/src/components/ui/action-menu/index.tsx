@@ -34,6 +34,7 @@ export function ActionMenu({
   pointAskIcon?: ReactNode
 }) {
   const isMobile = useIsMobile()
+  const walking = useEditor((state) => state.isFirstPersonMode)
   const readOnly = useScene((s) => s.readOnly)
   const hasSelectionOnMobile = useViewer((s) => isMobile && s.selection.selectedIds.length > 0)
   const hasReferenceOnMobile = useEditor((s) => isMobile && Boolean(s.selectedReferenceId))
@@ -49,6 +50,7 @@ export function ActionMenu({
   // (composing / picking furniture / generating renders) where the build
   // menu is irrelevant.
   if (
+    walking ||
     !shouldShowEditingControls(readOnly) ||
     hasSelectionOnMobile ||
     hasReferenceOnMobile ||

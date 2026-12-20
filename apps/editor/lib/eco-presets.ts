@@ -12,6 +12,7 @@ import {
   SkylightNode,
   SlabNode,
   SolarPanelNode,
+  SpawnNode,
   StairNode,
   StairSegmentNode,
   WallNode,
@@ -236,6 +237,8 @@ function buildRuralZeroCarbonPreset(): SceneGraph {
     }),
     building.id,
   )
+
+  b.add(SpawnNode.parse({ name: '庭院入口', position: [0, 0, 8.5] }), level0.id)
 
   // Floor slab (10m x 7m: x in [-5, 5], z in [-3.5, 3.5])
   b.add(
@@ -683,6 +686,8 @@ function buildEcoCommunity2FPreset(): SceneGraph {
     }),
     level0.id,
   )
+
+  b.add(SpawnNode.parse({ name: '社区驿站入口', position: [0.2, 0, 10] }), level0.id)
 
   // Ground floor exterior walls (height 3.2m)
   addWallWithOpenings(b, level0.id, {
@@ -1166,6 +1171,8 @@ function buildBaselineRetrofitPreset(): SceneGraph {
     }),
     building.id,
   )
+
+  b.add(SpawnNode.parse({ name: '农宅入口', position: [0, 0, 8.5] }), level0.id)
 
   // Plain 9m x 6.5m footprint (x in [-4.5, 4.5], z in [-3.25, 3.25])
   b.add(

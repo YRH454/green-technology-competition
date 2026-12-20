@@ -1,6 +1,6 @@
 'use client'
 
-import { useScene } from '@aedifex/core'
+import { type AnyNodeId, useScene } from '@aedifex/core'
 import { useEditor } from '@aedifex/editor'
 import { useViewer } from '@aedifex/viewer'
 import {
@@ -13,6 +13,7 @@ import {
   Footprints,
   Info,
   Layers,
+  LocateFixed,
   Sparkles,
   Sun,
   Trees,
@@ -20,18 +21,19 @@ import {
   Wind,
 } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { EcoShowcase } from './eco-showcase'
+import { category, type ShowMode } from '@/lib/eco-showcase'
+import { focusComponent, resetEcoView } from '@/lib/eco-camera'
 import { buildEcoPresetGraph, ECO_PRESETS, type EcoPresetId } from '@/lib/eco-presets'
 import {
   analyzeEcoScene,
-  applyEcoGardenRetrofit,
-  applyEcoTreesRetrofit,
-  applyFullZeroCarbonUpgrade,
-  applyPassiveRoofRetrofit,
-  applySolarArrayRetrofit,
+  applyRetrofit,
   ECO_ASSUMPTIONS,
   type EcoGrade,
   type RetrofitActionResult,
+  type RetrofitKind,
+  retrofitTargets,
 } from '@/lib/eco-studio'
 import { cn } from '@/lib/utils'
 
@@ -69,6 +71,11 @@ function ProgressRow({ label, value }: { label: string; value: number }) {
 
 export function EcoStudioPanel() {
   const nodes = useScene((s) => s.nodes)
+  const readOnly = useScene((s) => s.readOnly)
+  const selectedIds = useViewer((s) => s.selection.selectedIds)
+  const selected = selectedIds.length === 1 ? nodes[selectedIds[0] as AnyNodeId] : undefined
+  const targets = useMemo(() => retrofitTargets(nodes), [nodes])
+  const complete = Object.values(targets).every(Boolean)
   const levelMode = useViewer((s) => s.levelMode)
   const setLevelMode = useViewer((s) => s.setLevelMode)
   const wallMode = useViewer((s) => s.wallMode)
@@ -83,10 +90,52 @@ export function EcoStudioPanel() {
   const [showAssumptions, setShowAssumptions] = useState(false)
   const [launchingPreset, setLaunchingPreset] = useState<EcoPresetId | null>(null)
 
+  const [show, setShow] = useState<{
+    mode: ShowMode
+    nodes: typeof nodes
+    baseline?: string[]
+  } | null>(null)
+  const measures = Object.values(nodes).filter((n) => n.visible !== false && category(n.type))
+  const openShow = (mode: ShowMode, before?: typeof nodes) => {
+    const scene = useScene.getState()
+    const key = 'eco-baseline:' + scene.rootNodeIds[0]
+    let baseline =
+      before &&
+      Object.values(before)
+        .filter((n) => category(n.type))
+        .map((n) => String(n.id))
+    try {
+      if (baseline) sessionStorage.setItem(key, JSON.stringify(baseline))
+      else {
+        const previous = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+        if (Array.isArray(previous) && measures.some((n) => !previous.includes(n.id)))
+          baseline = previous
+      }
+    } catch {
+      /* Storage is optional in private windows. */
+    }
+    useEditor.getState().setViewMode('3d')
+    setLevelMode('stacked')
+    setWallMode('up')
+    resetEcoView()
+    setShow({ mode, nodes: scene.nodes, baseline })
+  }
   const gradeTheme = GRADE_STYLE[metrics.grade]
 
-  const runRetrofit = (action: () => RetrofitActionResult) => {
-    setFeedback(action())
+  useEffect(
+    () =>
+      useScene.temporal.subscribe((next, prev) => {
+        if (next.pastStates !== prev.pastStates || next.futureStates !== prev.futureStates) {
+          setFeedback(null)
+        }
+      }),
+    [],
+  )
+
+  const runRetrofit = (kind: RetrofitKind | 'all') => {
+    const result = applyRetrofit(kind)
+    if (kind === 'all' && result.addedCount > 0) openShow('play', nodes)
+    setFeedback(result)
   }
 
   const handleOpenPreset = async (presetId: EcoPresetId) => {
@@ -118,13 +167,16 @@ export function EcoStudioPanel() {
 
   return (
     <div className="flex h-full flex-col bg-white text-zinc-950">
+      {show && <EcoShowcase {...show} initial={show.mode} close={() => setShow(null)} />}
       {/* Compact Score Summary Header */}
       <div className="border-zinc-200/80 border-b px-4 py-3.5">
         <div className="flex items-center justify-between">
           <div>
             <div className="text-[11px] font-medium text-zinc-500">绿构综合评分</div>
             <div className="mt-0.5 flex items-baseline gap-2">
-              <span className={cn('font-mono font-semibold text-2xl tabular-nums', gradeTheme.score)}>
+              <span
+                className={cn('font-mono font-semibold text-2xl tabular-nums', gradeTheme.score)}
+              >
                 {metrics.score}
               </span>
               <span
@@ -164,7 +216,11 @@ export function EcoStudioPanel() {
                   : 'text-zinc-500 hover:text-zinc-900',
               )}
               key={id}
-              onClick={() => setActiveTab(id)}
+              aria-pressed={activeTab === id}
+              onClick={() => {
+                setActiveTab(id)
+                setFeedback(null)
+              }}
               type="button"
             >
               {label}
@@ -175,15 +231,8 @@ export function EcoStudioPanel() {
 
       {/* Scrollable Clean Tab Body */}
       <div className="flex-1 overflow-y-auto px-4 py-4">
-        {feedback && (
-          <div
-            className={cn(
-              'mb-3 rounded-xl border px-3 py-2 text-xs leading-relaxed',
-              feedback.ok
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-red-200 bg-red-50 text-red-700',
-            )}
-          >
+        {feedback && !feedback.ok && (
+          <div role="alert" className="mb-3 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">
             {feedback.message}
           </div>
         )}
@@ -193,72 +242,108 @@ export function EcoStudioPanel() {
           <div className="space-y-5">
             <div>
               <button
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 px-3.5 py-2.5 font-medium text-sm text-white shadow-xs transition-colors hover:bg-zinc-800 active:scale-[0.99]"
+                className={cn(
+                  'flex w-full items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 font-medium text-sm transition-colors',
+                  complete
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : 'bg-zinc-900 text-white hover:bg-zinc-800 disabled:opacity-50',
+                )}
                 data-eco-action="full-upgrade"
-                onClick={() => runRetrofit(applyFullZeroCarbonUpgrade)}
+                disabled={readOnly || complete}
+                onClick={() => runRetrofit('all')}
                 type="button"
               >
-                <Sparkles className="h-4 w-4 text-emerald-400" />
-                <span>一键零碳全套改造</span>
+                {complete ? <Check size={16} /> : <Sparkles className="h-4 w-4 text-emerald-400" />}
+                <span>{complete ? '全套改造已完成' : '一键完成全套改造'}</span>
               </button>
-              <p className="mt-1.5 text-center text-[11px] text-zinc-400">
-                实时生成 3D 光伏、天沟、树阵与花境 · 支持 Ctrl+Z 撤销
+              <p role="status" className="mt-2 text-center text-[11px] text-zinc-500">
+                {feedback?.ok
+                  ? feedback.message
+                  : complete
+                    ? '点击下方构件，在场景中查看细节'
+                    : '仅补齐缺少的构件 · Ctrl+Z 整组撤销'}
               </p>
+              {measures.length > 0 && (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openShow('play')}
+                    className="rounded-lg border border-zinc-200 py-2 text-xs hover:bg-zinc-50"
+                  >
+                    播放改造过程
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openShow('wipe')}
+                    className="rounded-lg bg-emerald-700 py-2 text-xs font-medium text-white hover:bg-emerald-800"
+                  >
+                    改造前后对比
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
               <div className="font-medium text-xs text-zinc-500">单项绿色构件</div>
 
-              {[
-                {
-                  id: 'solar',
-                  icon: Sun,
-                  title: '屋顶分布式光伏阵列',
-                  desc: `${metrics.solarCapacityKw.toFixed(1)} kWp · ${metrics.solarModuleCount} 块组件`,
-                  done: metrics.solarArrayCount > 0,
-                  onClick: () => runRetrofit(applySolarArrayRetrofit),
-                },
-                {
-                  id: 'passive',
-                  icon: Droplets,
-                  title: '雨水天沟 · 通风脊 · 天窗',
-                  desc: `天沟 ${metrics.gutterCount} 段 · 天窗 ${metrics.skylightCount} · 通风脊 ${metrics.ventCount}`,
-                  done: metrics.gutterCount > 0 && metrics.ventCount > 0,
-                  onClick: () => runRetrofit(applyPassiveRoofRetrofit),
-                },
-                {
-                  id: 'trees',
-                  icon: Trees,
-                  title: '防风松林与遮阴乔木',
-                  desc: `已种植 ${metrics.treeCount} 株程序化乔灌`,
-                  done: metrics.treeCount >= 3,
-                  onClick: () => runRetrofit(applyEcoTreesRetrofit),
-                },
-                {
-                  id: 'garden',
-                  icon: Flower2,
-                  title: '海绵草坪与雨水花园',
-                  desc:
-                    metrics.lawnAreaM2 > 0
-                      ? `绿地约 ${metrics.totalGreenAreaM2.toFixed(0)} m²`
-                      : '尚未铺设海绵生态下垫面',
-                  done: metrics.lawnAreaM2 > 0 && metrics.plantingAreaM2 > 0,
-                  onClick: () => runRetrofit(applyEcoGardenRetrofit),
-                },
-              ].map((item) => {
+              {(
+                [
+                  {
+                    id: 'solar',
+                    icon: Sun,
+                    title: '屋顶分布式光伏阵列',
+                    desc: `${metrics.solarCapacityKw.toFixed(1)} kWp · ${metrics.solarModuleCount} 块组件`,
+                    types: ['solar-panel'],
+                  },
+                  {
+                    id: 'passive',
+                    icon: Droplets,
+                    title: '雨水天沟 · 通风脊 · 天窗',
+                    desc: `天沟 ${metrics.gutterCount} 段 · 天窗 ${metrics.skylightCount} · 通风脊 ${metrics.ventCount}`,
+                    types: ['gutter', 'skylight', 'ridge-vent'],
+                  },
+                  {
+                    id: 'trees',
+                    icon: Trees,
+                    title: '防风松林与遮阴乔木',
+                    desc: `已种植 ${metrics.treeCount} 株树木`,
+                    types: ['trees:tree'],
+                  },
+                  {
+                    id: 'garden',
+                    icon: Flower2,
+                    title: '海绵草坪与雨水花园',
+                    desc:
+                      metrics.lawnAreaM2 > 0
+                        ? `绿地约 ${metrics.totalGreenAreaM2.toFixed(0)} m²`
+                        : '尚未铺设草坪和花境',
+                    types: ['trees:lawn', 'trees:planting', 'trees:hedge'],
+                  },
+                ] as const
+              ).map((item) => {
                 const Icon = item.icon
+                const target = targets[item.id]
+                const active = selected && item.types.some((type: string) => type === selected.type)
                 return (
                   <button
-                    className="flex w-full items-center gap-3 rounded-xl border border-zinc-200/90 bg-white p-3 text-left transition-colors hover:border-zinc-300 hover:bg-zinc-50"
+                    className={cn(
+                      'flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors disabled:opacity-50',
+                      active
+                        ? 'border-emerald-500 bg-emerald-50/60'
+                        : 'border-zinc-200/90 bg-white hover:border-zinc-300 hover:bg-zinc-50',
+                    )}
                     data-eco-action={item.id}
+                    disabled={readOnly && !target}
                     key={item.id}
-                    onClick={item.onClick}
+                    onClick={() =>
+                      target ? focusComponent(active ? selected : target) : runRetrofit(item.id)
+                    }
                     type="button"
                   >
                     <div
                       className={cn(
                         'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
-                        item.done
+                        target
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                           : 'border-zinc-200 bg-zinc-50 text-zinc-600',
                       )}
@@ -269,9 +354,10 @@ export function EcoStudioPanel() {
                       <div className="font-medium text-xs text-zinc-900">{item.title}</div>
                       <div className="mt-0.5 truncate text-[11px] text-zinc-500">{item.desc}</div>
                     </div>
-                    {item.done ? (
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                        <Check className="h-3 w-3" />
+                    {target ? (
+                      <span className="flex shrink-0 items-center gap-1 text-[11px] text-emerald-700">
+                        <LocateFixed size={13} />
+                        定位
                       </span>
                     ) : (
                       <span className="shrink-0 font-medium text-[11px] text-zinc-500">添加</span>
@@ -279,6 +365,17 @@ export function EcoStudioPanel() {
                   </button>
                 )
               })}
+              {selected && (
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2 rounded-lg bg-zinc-100 px-3 py-2 text-xs hover:bg-zinc-200"
+                  onClick={() => focusComponent(selected)}
+                >
+                  <span className="shrink-0 text-zinc-500">已选中</span>
+                  <span className="truncate">{selected.name || selected.type}</span>
+                  <LocateFixed className="ml-auto shrink-0" size={14} />
+                </button>
+              )}
             </div>
 
             <div className="space-y-2 border-zinc-100 border-t pt-4">
@@ -292,6 +389,7 @@ export function EcoStudioPanel() {
                       : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50',
                   )}
                   data-eco-view="exploded"
+                  aria-pressed={levelMode === 'exploded'}
                   onClick={() => setLevelMode(levelMode === 'exploded' ? 'stacked' : 'exploded')}
                   type="button"
                 >
@@ -306,6 +404,7 @@ export function EcoStudioPanel() {
                       : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50',
                   )}
                   data-eco-view="cutaway"
+                  aria-pressed={wallMode === 'cutaway'}
                   onClick={() => setWallMode(wallMode === 'cutaway' ? 'up' : 'cutaway')}
                   type="button"
                 >
@@ -408,7 +507,10 @@ export function EcoStudioPanel() {
               <div className="space-y-2">
                 <div className="font-medium text-xs text-zinc-500">优化建议</div>
                 {metrics.suggestions.map((s) => (
-                  <div className="rounded-xl border border-zinc-200/80 bg-white p-3 text-xs" key={s.id}>
+                  <div
+                    className="rounded-xl border border-zinc-200/80 bg-white p-3 text-xs"
+                    key={s.id}
+                  >
                     <div className="font-medium text-zinc-900">{s.title}</div>
                     <p className="mt-1 text-[11px] text-zinc-500 leading-relaxed">{s.detail}</p>
                   </div>
@@ -426,7 +528,11 @@ export function EcoStudioPanel() {
                   <Info className="h-3.5 w-3.5" />
                   <span>测算参数与公开口径</span>
                 </span>
-                {showAssumptions ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                {showAssumptions ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
               </button>
               {showAssumptions && (
                 <div className="mt-2 space-y-1.5 rounded-xl border border-zinc-200 bg-white p-3 text-[11px] text-zinc-500 leading-relaxed">
@@ -467,7 +573,9 @@ export function EcoStudioPanel() {
                 <div className="flex items-center justify-between gap-2 p-3">
                   <div className="min-w-0">
                     <div className="truncate font-medium text-xs text-zinc-900">{preset.name}</div>
-                    <div className="mt-0.5 truncate text-[11px] text-zinc-500">{preset.scaleTag}</div>
+                    <div className="mt-0.5 truncate text-[11px] text-zinc-500">
+                      {preset.scaleTag}
+                    </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[11px] text-zinc-900">
                     {launchingPreset === preset.id ? '生成中…' : '打开'}
