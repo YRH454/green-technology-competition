@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Droplets,
+  FileDown,
   Flower2,
   Footprints,
   Info,
@@ -160,6 +161,47 @@ export function EcoStudioPanel() {
     const result = applyRetrofit(kind)
     if (kind === 'all' && result.addedCount > 0) openShow('play', nodes)
     setFeedback(result)
+  }
+
+  const handleExportEcoReport = () => {
+    const building = Object.values(nodes).find((n) => n.type === 'building')
+    const title = building?.name || '绿构低碳建筑方案'
+    const now = new Date().toLocaleString('zh-CN')
+    const lines = [
+      `# 绿构 · EcoSpace 低碳改造评估报告`,
+      ``,
+      `- **评估方案**：${title}`,
+      `- **生成时间**：${now}`,
+      `- **绿构综合评分**：**${metrics.score} / 100**（${metrics.grade} · ${metrics.gradeLabel}）`,
+      `- **建筑规模**：${metrics.levelCount || 1} 层，建筑面积约 ${metrics.floorAreaM2.toFixed(1)} m²`,
+      ``,
+      `## 一、四维加权评分`,
+      `| 评估维度 | 得分 | 关键配置 |`,
+      `| --- | ---: | --- |`,
+      `| 光伏绿电 (38%) | ${metrics.scores.energy} / 100 | 装机 ${metrics.solarCapacityKw.toFixed(2)} kWp（${metrics.solarModuleCount} 块组件），年发电 ${metrics.annualSolarKwh.toLocaleString()} kWh |`,
+      `| 生态固碳 (28%) | ${metrics.scores.ecology} / 100 | 树木 ${metrics.treeCount} 株，绿地总面积 ${metrics.totalGreenAreaM2.toFixed(1)} m²（绿地率 ${metrics.greenRatioPct.toFixed(1)}%） |`,
+      `| 采光通风 (18%) | ${metrics.scores.passive} / 100 | 窗墙比 ${metrics.windowWallRatioPct.toFixed(1)}%（立面窗 ${metrics.windowCount}、天窗 ${metrics.skylightCount}、通风脊 ${metrics.ventCount}） |`,
+      `| 雨水集蓄 (16%) | ${metrics.scores.rainwater} / 100 | 天沟 ${metrics.gutterCount} 段（${metrics.gutterLengthM.toFixed(1)} m），年集雨 ${metrics.annualRainwaterM3.toFixed(1)} m³ |`,
+      ``,
+      `## 二、年度减碳与经济效益`,
+      `- **预计年总减碳量**：${metrics.annualTotalCo2Kg.toLocaleString()} kg CO₂e/年（${(metrics.annualTotalCo2Kg / 1000).toFixed(2)} tCO₂e/年）`,
+      `- **预计年省电费**：¥${metrics.annualElectricitySavingsRmb.toLocaleString()}/年`,
+      metrics.paybackYears ? `- **光伏静态投资回收期**：约 ${metrics.paybackYears} 年` : `- **光伏静态投资回收期**：尚未加装光伏`,
+      ``,
+      `## 三、公开物理测算口径`,
+      `- 单晶硅功率密度：${ECO_ASSUMPTIONS.pvPowerDensityKwPerM2 * 1000} W/m²；年等效满发小时：${ECO_ASSUMPTIONS.pvAnnualEquivalentHours} h`,
+      `- 电网排放因子：${ECO_ASSUMPTIONS.gridCo2KgPerKwh} kg CO₂/kWh；参考电价：¥${ECO_ASSUMPTIONS.electricityPriceRmbPerKwh}/kWh`,
+      `- 年降雨量基准：${ECO_ASSUMPTIONS.annualRainfallM * 1000} mm；屋面径流集蓄效率：${Math.round(ECO_ASSUMPTIONS.gutterRunoffEfficiency * 100)}%`,
+      ``,
+      `> 本报告由 绿构 · EcoSpace 基于三维场景实时几何尺寸自动测算生成，供方案预评估与答辩展示参考。`,
+    ]
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `绿构低碳评估报告-${title}.md`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
   }
 
   const handleOpenPreset = async (presetId: EcoPresetId) => {
@@ -551,7 +593,16 @@ export function EcoStudioPanel() {
               </div>
             )}
 
-            <div>
+            <div className="space-y-2">
+              <button
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 font-medium text-xs text-zinc-800 transition-colors hover:bg-zinc-50"
+                data-eco-action="export-report"
+                onClick={handleExportEcoReport}
+                type="button"
+              >
+                <FileDown className="h-3.5 w-3.5 text-emerald-600" />
+                <span>导出低碳评估报告 (.md)</span>
+              </button>
               <button
                 className="flex w-full items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600 hover:bg-zinc-100"
                 onClick={() => setShowAssumptions((v) => !v)}

@@ -64,8 +64,8 @@ export const ECO_PRESETS: EcoPresetMeta[] = [
   {
     id: 'baseline-retrofit',
     name: '待改造老旧农宅（改造前基线）',
-    subtitle: 'C 级现状基线 · 用于演示「一键零碳 3D 改造」',
-    badge: '对比演示 · C → A+',
+    subtitle: 'C 级基线 · 写实农宅卷帘对比与 11 秒建造动画',
+    badge: '写实演示 · C → A+',
     badgeTone: 'amber',
     trackTag: '改前 / 改后实景对比',
     scaleTag: '单层 58.5 m² · 零绿色设施',

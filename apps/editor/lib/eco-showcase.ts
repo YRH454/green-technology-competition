@@ -1,7 +1,7 @@
 import { type AnyNode, sceneRegistry } from '@aedifex/core'
 import * as T from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { addCourtyard, isFarmhouse } from './farm-courtyard'
+import { addCourtyard, type FarmLighting, isFarmhouse } from './farm-courtyard'
 import type { RetrofitKind } from './eco-studio'
 
 export const stages = [
@@ -22,7 +22,12 @@ export function category(type: string): RetrofitKind | undefined {
   if (['trees:lawn', 'trees:planting', 'trees:hedge'].includes(type)) return 'garden'
 }
 
-export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes: Set<string>) {
+export function createStage(
+  canvas: HTMLCanvasElement,
+  nodes: AnyNode[],
+  changes: Set<string>,
+  onProgress?: (loaded: number, total: number) => void,
+) {
   const root = nodes.map((n) => sceneRegistry.nodes.get(n.id)).find((o) => o?.parent)
   if (!root) throw Error('请在三维视图加载完成后重试')
   let source: T.Object3D = root
@@ -203,8 +208,9 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
   ground.position.y = Math.min(-0.09, bounds.min.y - 0.04)
   ground.receiveShadow = true
   ground.visible = !farm
-  scene.add(ground, new T.HemisphereLight(0xfffdfa, 0xe2eef4, farm ? 1.0 : 1.75))
-  const courtyard = farm ? addCourtyard(scene, foliage) : null
+  const hemi = new T.HemisphereLight(0xfffdfa, 0xe2eef4, farm ? 1.0 : 1.75)
+  scene.add(ground, hemi)
+  const courtyard = farm ? addCourtyard(scene, foliage, onProgress) : null
   const status = (key: RetrofitKind) =>
     nodes.some((n) => category(n.type) === key && !changes.has(n.id))
   const built = status('passive'),
@@ -340,12 +346,40 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
         model.add(part)
       })
       dirty = true
-      const data = await new GLTFExporter().parseAsync(model, {
-        binary: true,
-        maxTextureSize: 1024,
-      })
-      if (!(data instanceof ArrayBuffer)) throw Error('GLB 导出失败')
-      return new Blob([data], { type: 'model/gltf-binary' })
+      try {
+        const data = await new GLTFExporter().parseAsync(model, {
+          binary: true,
+          maxTextureSize: 1024,
+        })
+        if (!(data instanceof ArrayBuffer)) throw Error('GLB 导出失败')
+        return new Blob([data], { type: 'model/gltf-binary' })
+      } finally {
+        prepared.forEach((geometry, src) => {
+          if (geometry !== src) geometry.dispose()
+        })
+      }
+    },
+    async setLighting(lighting: FarmLighting) {
+      if (!courtyard) return
+      await courtyard.setLighting(lighting)
+      if (lighting === 'sunrise') {
+        sun.color.set(0xffbe80)
+        sun.intensity = 2.85
+        sun.position.set(-13.5, 9.5, 10.5)
+        hemi.color.set(0xffdfb8)
+        hemi.groundColor.set(0x746d64)
+        hemi.intensity = 0.78
+        renderer.toneMappingExposure = 1.02
+      } else {
+        sun.color.set(0xffe5bc)
+        sun.intensity = 3.5
+        sun.position.set(-11, 14, 12)
+        hemi.color.set(0xfffdfa)
+        hemi.groundColor.set(0xe2eef4)
+        hemi.intensity = 1.0
+        renderer.toneMappingExposure = 1.05
+      }
+      dirty = true
     },
     ready: courtyard?.ready ?? Promise.resolve(),
     reset() {

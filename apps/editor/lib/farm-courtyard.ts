@@ -28,7 +28,13 @@ export function isFarmhouse(nodes: AnyNode[]) {
   )
 }
 
-export function addCourtyard(scene: T.Scene, trees: T.Mesh[]) {
+export type FarmLighting = 'daylight' | 'sunrise'
+
+export function addCourtyard(
+  scene: T.Scene,
+  trees: T.Mesh[],
+  onProgress?: (loaded: number, total: number) => void,
+) {
   const site = new T.Group(),
     original = new T.Group(),
     renovated = new T.Group(),
@@ -41,8 +47,27 @@ export function addCourtyard(scene: T.Scene, trees: T.Mesh[]) {
   site.add(original, renovated, landscape)
   const manager = new T.LoadingManager()
   let disposed = false
+  let settled = false
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null
   const ready = new Promise<void>((resolve) => {
-    manager.onLoad = () => resolve()
+    const done = () => {
+      if (settled) return
+      settled = true
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
+      }
+      resolve()
+    }
+    manager.onProgress = (_url, loaded, total) => {
+      onProgress?.(loaded, total)
+    }
+    manager.onLoad = done
+    manager.onError = (url) => {
+      console.warn('[farm-courtyard] asset failed to load:', url)
+    }
+    // Safety guard so a single flaky asset never stalls the showcase indefinitely.
+    fallbackTimer = setTimeout(done, 15000)
   })
   const loader = new T.TextureLoader(manager)
   const textures = new Set<T.Texture>()
@@ -79,6 +104,8 @@ export function addCourtyard(scene: T.Scene, trees: T.Mesh[]) {
   const tile = surface('grey_roof_tiles_02', 0x8596a1, 1.95)
   const plaster = surface('grey_plaster', 0xfff6e0, 3)
   const timber = surface('wood_floor_deck', 0xc7c2ac, 2.3)
+  timber.roughness = 1.0
+  timber.envMapIntensity = 0.16
   const paving = surface('brick_pavement', 0xecefe9, 2.2)
   const earth = surface('dirt_floor', 0xafb5bd, 3.2)
   const grass = surface('grass_ground', 0x9fcfa3, 2.9)
@@ -157,17 +184,65 @@ export function addCourtyard(scene: T.Scene, trees: T.Mesh[]) {
       }
     })
   }
-  const sky = new HDRLoader(manager).load('/farm/rural_landscape.hdr', (tex) => {
+  const skyLoader = new HDRLoader(manager)
+  const skyCache: Partial<Record<FarmLighting, T.DataTexture>> = {}
+  const applySky = (mode: FarmLighting, tex: T.DataTexture) => {
     if (disposed) return
     tex.mapping = T.EquirectangularReflectionMapping
     scene.background = tex
     scene.environment = tex
-    scene.backgroundRotation.y = scene.environmentRotation.y = 1.05
-    scene.backgroundIntensity = 0.93
-    scene.environmentIntensity = 0.62
-    scene.backgroundBlurriness = 0.017
+    if (mode === 'sunrise') {
+      scene.backgroundRotation.y = scene.environmentRotation.y = 2.15
+      scene.backgroundIntensity = 0.88
+      scene.environmentIntensity = 0.42
+      scene.backgroundBlurriness = 0.014
+      scene.fog = new T.FogExp2(0xe9d4be, 0.0105)
+      lamp.emissiveIntensity = 3.2
+    } else {
+      scene.backgroundRotation.y = scene.environmentRotation.y = 1.05
+      scene.backgroundIntensity = 0.93
+      scene.environmentIntensity = 0.62
+      scene.backgroundBlurriness = 0.017
+      scene.fog = new T.FogExp2(0xe4e1d6, 0.009)
+      lamp.emissiveIntensity = 1.6
+    }
+  }
+  const sky = skyLoader.load('/farm/rural_landscape.hdr', (tex) => {
+    skyCache.daylight = tex
+    applySky('daylight', tex)
   })
   scene.fog = new T.FogExp2(0xe4e1d6, 0.009)
+  const warmGlow = new T.PointLight(0xffb45a, 0, 9.5, 1.6)
+  warmGlow.position.set(0, 2.25, 3.85)
+  renovated.add(warmGlow)
+  let activeLighting: FarmLighting = 'daylight'
+  const setLighting = async (mode: FarmLighting): Promise<void> => {
+    activeLighting = mode
+    warmGlow.intensity = mode === 'sunrise' ? 3.2 : 0
+    const cached = skyCache[mode]
+    if (cached) {
+      applySky(mode, cached)
+      return
+    }
+    const file = mode === 'sunrise' ? '/farm/spruit_sunrise.hdr' : '/farm/rural_landscape.hdr'
+    await new Promise<void>((resolve) => {
+      new HDRLoader().load(
+        file,
+        (tex) => {
+          if (disposed) {
+            tex.dispose()
+            resolve()
+            return
+          }
+          skyCache[mode] = tex
+          if (activeLighting === mode) applySky(mode, tex)
+          resolve()
+        },
+        undefined,
+        () => resolve(),
+      )
+    })
+  }
   const field = box(site, grass, 0, -0.24, 0, 130, 0.2, 130)
   field.userData.backdrop = true
   const lawn = grass.clone()
@@ -427,6 +502,7 @@ export function addCourtyard(scene: T.Scene, trees: T.Mesh[]) {
   }
   return {
     ready,
+    setLighting,
     update(facade: number, garden: number) {
       original.visible = facade < 0.33
       renovated.visible = !original.visible
@@ -439,8 +515,12 @@ export function addCourtyard(scene: T.Scene, trees: T.Mesh[]) {
     },
     dispose() {
       disposed = true
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
+      }
       release(site)
-      sky.dispose()
+      new Set([sky, ...Object.values(skyCache)]).forEach((tex) => tex?.dispose())
     },
   }
 }
