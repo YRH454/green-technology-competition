@@ -21,7 +21,8 @@ import {
   Wind,
 } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { isFarmhouse } from '@/lib/farm-courtyard'
 import { EcoShowcase } from './eco-showcase'
 import { category, type ShowMode } from '@/lib/eco-showcase'
 import { focusComponent, resetEcoView } from '@/lib/eco-camera'
@@ -92,11 +93,13 @@ export function EcoStudioPanel() {
 
   const [show, setShow] = useState<{
     mode: ShowMode
+    stillView?: boolean
     nodes: typeof nodes
     baseline?: string[]
   } | null>(null)
   const measures = Object.values(nodes).filter((n) => n.visible !== false && category(n.type))
-  const openShow = (mode: ShowMode, before?: typeof nodes) => {
+  const farm = isFarmhouse(Object.values(nodes))
+  const openShow = (mode: ShowMode, before?: typeof nodes, stillView = false) => {
     const scene = useScene.getState()
     const key = 'eco-baseline:' + scene.rootNodeIds[0]
     let baseline =
@@ -118,8 +121,29 @@ export function EcoStudioPanel() {
     setLevelMode('stacked')
     setWallMode('up')
     resetEcoView()
-    setShow({ mode, nodes: scene.nodes, baseline })
+    setShow({ mode, nodes: scene.nodes, baseline, stillView })
   }
+  const launched = useRef(false)
+  useEffect(() => {
+    if (launched.current || !farm || !complete) return
+    const mode = new URLSearchParams(window.location.search).get('farm')
+    if (mode !== 'after' && mode !== 'compare' && mode !== 'play') return
+    let frame = 0
+    function enter() {
+      if (!document.querySelector('[data-aedifex-viewer-3d][aria-busy="false"] canvas')) {
+        frame = requestAnimationFrame(enter)
+        return
+      }
+      launched.current = true
+      setShow({
+        mode: mode === 'compare' ? 'wipe' : 'play',
+        nodes: useScene.getState().nodes,
+        stillView: mode === 'after',
+      })
+    }
+    enter()
+    return () => cancelAnimationFrame(frame)
+  }, [complete, farm])
   const gradeTheme = GRADE_STYLE[metrics.grade]
 
   useEffect(
@@ -263,6 +287,15 @@ export function EcoStudioPanel() {
                     ? '点击下方构件，在场景中查看细节'
                     : '仅补齐缺少的构件 · Ctrl+Z 整组撤销'}
               </p>
+              {farm && complete && (
+                <button
+                  type="button"
+                  onClick={() => openShow('play', undefined, true)}
+                  className="mt-3 w-full rounded-xl bg-zinc-900 py-2.5 font-medium text-sm text-white hover:bg-zinc-800"
+                >
+                  查看农宅写实效果
+                </button>
+              )}
               {measures.length > 0 && (
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <button

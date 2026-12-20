@@ -1,6 +1,7 @@
 import { type AnyNode, sceneRegistry } from '@aedifex/core'
 import * as T from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { addCourtyard, isFarmhouse } from './farm-courtyard'
 import type { RetrofitKind } from './eco-studio'
 
 export const stages = [
@@ -31,6 +32,8 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
     const obj = sceneRegistry.nodes.get(n.id)
     if (obj) owners.set(obj, n)
   }
+  const farm = isFarmhouse(nodes)
+  const foliage: T.Mesh[] = []
   const trees = nodes.filter((n) => String(n.type) === 'trees:tree')
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(39, 1, 0.1, 500)
@@ -67,6 +70,22 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
   }
   // Copy world transforms into a private scene. The editable graph and its undo stack stay untouched.
   source.updateMatrixWorld(true)
+  if (farm) {
+    // The roof system settles the storey height after new accessories are mounted.
+    // Taking an early snapshot can bury the array inside the display roof.
+    const roof = source.getObjectByName('merged-roof')
+    const surfaces = new Map<string, number>()
+    source.traverseVisible((obj) => {
+      if (obj.name.endsWith('-surface')) surfaces.set(obj.name, (surfaces.get(obj.name) ?? 0) + 1)
+    })
+    const pending = ['solar-panel', 'gutter', 'skylight', 'ridge-vent'].some(
+      (type) =>
+        nodes.filter((n) => n.type === type).length > (surfaces.get(type + '-surface') ?? 0),
+    )
+    if (!roof || Math.abs(roof.matrixWorld.elements[13] - 2.9) > 0.015 || pending) {
+      throw new Error('屋面构件仍在加载，请稍后重新打开预览')
+    }
+  }
   source.traverseVisible((obj) => {
     const src = obj as T.Mesh
     if (!src.isMesh || !src.geometry?.attributes.position || src.userData.siteGround) return
@@ -86,6 +105,18 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
       name !== 'item-batch' &&
       name !== 'merged-roof' &&
       (!owner || ['spawn', 'site', 'zone', 'level', 'building', 'trees:tree'].includes(owner.type))
+    )
+      return
+    if (farm && name.startsWith('lawn-') && !name.startsWith('lawn-flowers')) return
+    if (
+      farm &&
+      !treeBatch &&
+      !garden &&
+      (name === 'item-batch' ||
+        name === 'merged-roof' ||
+        (owner &&
+          ['wall', 'slab', 'door', 'window', 'roof', 'roof-segment'].includes(owner.type) &&
+          !name))
     )
       return
     if (mats[0]?.type.includes('Basic') && !src.userData.slotId) return
@@ -112,7 +143,14 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
       const mesh = new T.Mesh(geo, material)
       matrix.decompose(mesh.position, mesh.quaternion, mesh.scale)
       mesh.name = name
-      if (kind === 'passive' && name === 'skylight-surface') {
+      if (farm && name === 'solar-panel-surface' && Array.isArray(material))
+        material[0]?.color.set(0x4b555c)
+      if (farm && name === 'gutter-surface' && !Array.isArray(material))
+        material.color.set(0x384044)
+      if (farm && name.startsWith('hedge-') && !Array.isArray(material))
+        material.color.set(0x8ea18c)
+      if (treeBatch) foliage.push(mesh)
+      if (!farm && kind === 'passive' && name === 'skylight-surface') {
         // Removing the skylight leaves a cut in the baked roof mesh. Fill it on the original pitch.
         const box = new T.Box3().setFromBufferAttribute(
           geo.getAttribute('position') as T.BufferAttribute,
@@ -150,7 +188,9 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
       })
     }
   })
-  if (bounds.isEmpty() || !moving.length) throw Error('模型仍在加载，请返回全景后重试')
+  if (farm) bounds.set(new T.Vector3(-5, 0, -3.75), new T.Vector3(5, 5, 3.75))
+  if (bounds.isEmpty() || !moving.length || (farm && trees.length && !foliage.length))
+    throw Error('模型仍在加载，请返回全景后重试')
   const center = bounds.getCenter(new T.Vector3())
   const size = bounds.getSize(new T.Vector3())
   const radius = Math.max(12, Math.hypot(size.x, size.z) / 2 + 6)
@@ -162,12 +202,24 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
   ground.rotation.x = -Math.PI / 2
   ground.position.y = Math.min(-0.09, bounds.min.y - 0.04)
   ground.receiveShadow = true
-  scene.add(ground, new T.HemisphereLight(0xfffdfa, 0xe2eef4, 1.75))
+  ground.visible = !farm
+  scene.add(ground, new T.HemisphereLight(0xfffdfa, 0xe2eef4, farm ? 1.0 : 1.75))
+  const courtyard = farm ? addCourtyard(scene, foliage) : null
+  const status = (key: RetrofitKind) =>
+    nodes.some((n) => category(n.type) === key && !changes.has(n.id))
+  const built = status('passive'),
+    planted = status('garden')
+  if (farm) center.set(0, 2.03, 1.9)
   const sun = new T.DirectionalLight(0xfff9f0, 2.0)
   sun.position.copy(center).add(new T.Vector3(-12, 23, 14))
+  if (farm) {
+    sun.color.set(0xffe5bc)
+    sun.intensity = 3.5
+    sun.position.set(-11, 14, 12)
+  }
   sun.target.position.copy(center)
   sun.castShadow = true
-  sun.shadow.mapSize.set(1024, 1024)
+  sun.shadow.mapSize.setScalar(farm ? 2048 : 1024)
   Object.assign(sun.shadow.camera, {
     left: -radius,
     right: radius,
@@ -180,6 +232,10 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
   sun.shadow.bias = -0.0004
   scene.add(sun, sun.target)
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: false })
+  if (farm) {
+    renderer.toneMapping = T.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.05
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
   renderer.setClearColor(0xe9eeec)
   renderer.shadowMap.enabled = true
@@ -203,6 +259,10 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
     auto = false
   })
   function setTime(time: number, enabled: Set<RetrofitKind>) {
+    courtyard?.update(
+      built ? 1 : enabled.has('passive') ? fraction(time, 3.4, 4.9) : 0,
+      planted ? 1 : enabled.has('garden') ? fraction(time, 4.9, 6.6) : 0,
+    )
     for (const cover of covers) cover.visible = !enabled.has('passive') || time < 4.4
     let offset = 0
     for (const { mesh, kind, scale, delay, count, groups } of moving) {
@@ -229,6 +289,65 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
   }
 
   return {
+    async exportHouse(after: boolean) {
+      const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
+      setTime(after ? duration : 0, new Set(stages.map((s) => s.key)))
+      scene.updateMatrixWorld(true)
+      const model = new T.Scene()
+      const prepared = new Map<T.BufferGeometry, T.BufferGeometry>()
+      scene.traverseVisible((o) => {
+        if (
+          !(o instanceof T.Mesh) ||
+          o.userData.sharedGeometry ||
+          o.userData.backdrop ||
+          o === ground
+        )
+          return
+        const src: T.BufferGeometry = o.geometry
+        let geometry = prepared.get(src)
+        if (!geometry) {
+          const normalMap = [o.material].flat().some((m) => m.normalMap)
+          const tangents = normalMap && !src.attributes.tangent && src.attributes.uv && src.attributes.normal
+          const extraUv = src.attributes.uv2 && !src.attributes.uv1
+          geometry = tangents || extraUv ? src.clone() : src
+          // Some editor meshes carry an unused lightmap at UV2 without UV1.
+          if (extraUv) geometry.deleteAttribute('uv2')
+          if (tangents) {
+            if (!geometry.index) {
+              geometry.setIndex(Array.from({ length: geometry.getAttribute('position').count }, (_, i) => i))
+            }
+            geometry.computeTangents()
+            // Collapsed UV triangles on scanned props have no unique tangent.
+            const tangent = geometry.getAttribute('tangent')
+            const normal = geometry.getAttribute('normal')
+            const n = new T.Vector3()
+            const t = new T.Vector3()
+            for (let i = 0; i < tangent.count; i++) {
+              t.fromBufferAttribute(tangent, i)
+              if (t.lengthSq() > 0.99) continue
+              n.fromBufferAttribute(normal, i)
+              if (Math.abs(n.x) < 0.8) t.set(1, 0, 0)
+              else t.set(0, 1, 0)
+              t.cross(n).normalize()
+              tangent.setXYZW(i, t.x, t.y, t.z, 1)
+            }
+          }
+          prepared.set(src, geometry)
+        }
+        const part = new T.Mesh(geometry, o.material)
+        o.matrixWorld.decompose(part.position, part.quaternion, part.scale)
+        part.name = o.name || o.parent?.name || '农宅构件'
+        model.add(part)
+      })
+      dirty = true
+      const data = await new GLTFExporter().parseAsync(model, {
+        binary: true,
+        maxTextureSize: 1024,
+      })
+      if (!(data instanceof ArrayBuffer)) throw Error('GLB 导出失败')
+      return new Blob([data], { type: 'model/gltf-binary' })
+    },
+    ready: courtyard?.ready ?? Promise.resolve(),
     reset() {
       auto = true
       dirty = true
@@ -256,12 +375,18 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
         const orbit = fly ? fraction(time, 8.4, duration) : 1
         const angle = fly ? -0.62 + orbit * orbit * (3 - 2 * orbit) * 1.3 : 0.68
         const roof = fly ? Math.sin(Math.PI * fraction(time, 0, 5.5)) ** 2 : 0
-        const elevation = 0.53 + roof * 0.32
-        const distance = radius * Math.max(2.72, 3.82 / camera.aspect) * (1 - 0.35 * roof)
+        const elevation = farm ? 0.135 + roof * 0.56 : 0.53 + roof * 0.32
+        const distance = farm
+          ? Math.max(16.5, 18.9 / camera.aspect) * (1 - roof * 0.26)
+          : radius * Math.max(2.72, 3.82 / camera.aspect) * (1 - 0.35 * roof)
         controls.target.copy(center)
-        controls.target.y += roof * size.y * 0.5
+        controls.target.y += roof * size.y * (farm ? 0.32 : 0.5)
         camera.position
-          .setFromSphericalCoords(distance, Math.PI / 2 - elevation, angle)
+          .setFromSphericalCoords(
+            distance,
+            Math.PI / 2 - elevation,
+            farm ? 0.4 - (fly ? Math.sin((Math.PI * time) / duration) ** 2 * 0.86 : 0) : angle,
+          )
           .add(controls.target)
         controls.update()
       }
@@ -280,6 +405,7 @@ export function createStage(canvas: HTMLCanvasElement, nodes: AnyNode[], changes
       dirty = false
     },
     dispose() {
+      courtyard?.dispose()
       controls.dispose()
       materials.forEach((m) => m.dispose())
       geometryCopies.forEach((g) => g.dispose())

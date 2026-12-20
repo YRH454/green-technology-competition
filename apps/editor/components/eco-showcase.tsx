@@ -22,6 +22,7 @@ import {
   stages,
   type ShowMode,
 } from '@/lib/eco-showcase'
+import { isFarmhouse } from '@/lib/farm-courtyard'
 import { analyzeEcoScene, type RetrofitKind } from '@/lib/eco-studio'
 
 const views = [
@@ -33,10 +34,12 @@ const views = [
 export function EcoShowcase({
   nodes,
   initial,
+  stillView,
   close,
   baseline,
 }: {
   nodes: Record<string, AnyNode>
+  stillView?: boolean
   initial: ShowMode
   close: () => void
   baseline?: string[]
@@ -45,12 +48,33 @@ export function EcoShowcase({
   const canvas = useRef<HTMLCanvasElement>(null)
   const stage = useRef<ReturnType<typeof createStage> | null>(null)
   const [mode, setMode] = useState(initial)
-  const [time, setTime] = useState(0)
+  const [time, setTime] = useState(stillView ? duration : 0)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+  async function saveHouse() {
+    if (!stage.current || exporting) return
+    setExporting(true)
+    setExportError('')
+    try {
+      const blob = await stage.current.exportHouse(time === duration)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = time === duration ? 'EcoSpace-Farm-After.glb' : 'EcoSpace-Farm-Before.glb'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+    } catch {
+      setExportError('导出失败，请重试')
+    } finally {
+      setExporting(false)
+    }
+  }
   const [slider, setSlider] = useState(50)
-  const [playing, setPlaying] = useState(initial === 'play')
+  const [playing, setPlaying] = useState(initial === 'play' && !stillView)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const list = useMemo(() => Object.values(nodes).filter((n) => n.visible !== false), [nodes])
+  const farm = useMemo(() => isFarmhouse(list), [list])
   const changes = useMemo(
     () =>
       new Set(
@@ -126,9 +150,12 @@ export function EcoShowcase({
       }
       try {
         stage.current = createStage(canvas.current!, list, changes)
-        setReady(true)
+        const current = stage.current
+        void current.ready.then(() => {
+          if (stage.current === current) setReady(true)
+        })
       } catch (e) {
-        if (performance.now() - start < 2800) {
+        if (performance.now() - start < 8500) {
           frame = requestAnimationFrame(load)
           return
         }
@@ -189,6 +216,13 @@ export function EcoShowcase({
     setPlaying(false)
     setSlider(50)
   }
+  function still(after: boolean) {
+    setPlaying(false)
+    setMode('play')
+    setEnabled(new Set(options.map((s) => s.key)))
+    setTime(after ? duration : 0)
+    stage.current?.reset()
+  }
   const stageName =
     time < 0.7
       ? '建筑全景'
@@ -207,19 +241,35 @@ export function EcoShowcase({
       <div className="flex h-full flex-col text-sm">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-5 py-3">
           <div className="hidden lg:block">
-            <strong className="text-base">低碳改造演示</strong>
+            <strong className="text-base">
+              {farm ? '北方农宅 · 建筑效果预览' : '低碳改造演示'}
+            </strong>
             <div className="text-xs text-zinc-500">
-              {baseline ? '本轮改造前后' : '模拟基线 · 移除绿色构件'}{' '}
+              {farm
+                ? '立面为效果示意 · 指标按原方案估算'
+                : baseline
+                  ? '本轮改造前后'
+                  : '模拟基线 · 移除绿色构件'}{' '}
             </div>
           </div>
           <div className="flex rounded-xl bg-zinc-100 p-1">
+            {farm && (
+              <button
+                type="button"
+                onClick={() => still(false)}
+                className="rounded-lg px-3 py-2 text-xs hover:bg-white"
+              >
+                改造前
+              </button>
+            )}
             {views.map(([id, label, Icon]) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={mode === id}
                 onClick={() => {
-                  if (id !== mode) switchMode(id)
+                  if (id === 'play' && mode === 'play' && !playing) replay()
+                  else if (id !== mode) switchMode(id)
                 }}
                 className="flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs text-zinc-500 aria-pressed:bg-white aria-pressed:text-zinc-900 aria-pressed:shadow-sm md:px-4 md:text-sm"
               >
@@ -227,8 +277,27 @@ export function EcoShowcase({
                 {label}
               </button>
             ))}
+            {farm && (
+              <button
+                type="button"
+                onClick={() => still(true)}
+                className="rounded-lg px-3 py-2 text-xs hover:bg-white"
+              >
+                改造后
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
+            {farm && ready && !playing && mode === 'play' && (time === duration || time === 0) && (
+              <button
+                className="rounded-lg border border-zinc-200 px-3 py-2 text-xs hover:bg-zinc-100"
+                type="button"
+                disabled={exporting}
+                onClick={saveHouse}
+              >
+                {exporting ? '导出中…' : exportError || '导出 GLB'}
+              </button>
+            )}
             <button
               type="button"
               title="恢复默认视角"
@@ -258,7 +327,13 @@ export function EcoShowcase({
           {mode === 'play' ? (
             <div className="pointer-events-none absolute left-5 top-5 rounded-full bg-zinc-900/80 px-4 py-2 text-xs text-white">
               <span className="mr-2 text-emerald-300">
-                {time === duration ? '已完成' : playing ? '演示中' : '已暂停'}
+                {time === duration
+                  ? '已完成'
+                  : playing
+                    ? '演示中'
+                    : time === 0
+                      ? '改造前'
+                      : '已暂停'}
               </span>
               {stageName}
             </div>
@@ -308,7 +383,7 @@ export function EcoShowcase({
               </div>
             </>
           )}
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 text-center text-xs text-zinc-600">
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-white/85 px-3 py-1 text-center text-xs text-zinc-700">
             {mode === 'wipe' ? '拖动分界线对比 · ' : mode === 'split' ? '双屏同步 · ' : ''}拖动旋转
             · 滚轮缩放
           </div>
@@ -323,7 +398,7 @@ export function EcoShowcase({
                 onClick={() => (time === duration ? replay() : setPlaying(!playing))}
               >
                 {playing ? <Pause size={15} /> : <Play size={15} />}
-                {playing ? '暂停' : time === duration ? '重新播放' : '继续'}
+                {playing ? '暂停' : time === duration ? '重新播放' : time === 0 ? '播放' : '继续'}
               </button>
               <span className="text-xs tabular-nums">
                 {time.toFixed(1)} / {duration} 秒
@@ -380,7 +455,7 @@ export function EcoShowcase({
                   }
                 >
                   {enabled.has(s.key) ? '✓ ' : ''}
-                  {s.label}
+                  {farm && s.key === 'passive' ? '立面与屋面' : s.label}
                 </button>
               ))}
               <button
